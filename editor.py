@@ -96,6 +96,7 @@ class Editor(QObject):
     def load(self, path):
         with open(path, encoding="utf-8") as f:
             self.project = Project.from_dict(json.load(f))
+        self._resolve_paths(os.path.dirname(os.path.abspath(path)))
         self.undo_stack.clear(); self.redo_stack.clear()
         self.sel, self.path, self.dirty = None, path, False
         for m in self.project.media:
@@ -103,6 +104,158 @@ class Editor(QObject):
                 self._start_bg(m)
         self.selection_changed.emit()
         self.changed.emit()
+
+    def _resolve_paths(self, base):
+        """Make media paths work on this computer: relative paths (shared packages) are resolved against the
+        project's folder; a missing file is looked up by name next to the project / in its media folder.
+        Cached previews that don't exist here are rebuilt."""
+        P = self.project
+        remap = {}
+        for m in P.media:
+            old = m.path
+            p = old if os.path.isabs(old) else os.path.normpath(os.path.join(base, old))
+            if not os.path.exists(p):
+                name = os.path.basename(old.replace("\\", "/"))
+                for cand in (os.path.join(base, name), os.path.join(base, "media", name)):
+                    if os.path.exists(cand):
+                        p = cand
+                        break
+            if p != old:
+                remap[old] = p
+                m.path = p
+            if m.proxy and not os.path.exists(m.proxy):
+                m.proxy = ""
+            if m.kind == "image" and not m.proxy and os.path.exists(m.path):
+                try:
+                    m.proxy = ffutil.prepare_image(m.path)[0]
+                except Exception:
+                    pass
+            if m.thumb and not os.path.exists(m.thumb):
+                m.thumb = ""
+        if remap:
+            for c in P.vclips + P.aclips:
+                if c.path in remap:
+                    c.path = remap[c.path]
+
+    def missing_media(self):
+        used = {c.path for c in self.project.vclips + self.project.aclips if c.path}
+        return [m for m in self.project.media if m.path in used and not os.path.exists(m.path)]
+
+    def relink(self, folder):
+        """Look for the missing media files (by file name) inside folder and its sub-folders. Returns how many were found."""
+        miss = {m.name.lower(): m for m in self.missing_media()}
+        found = {}
+        for root, _, files in os.walk(folder):
+            for f in files:
+                m = miss.get(f.lower())
+                if m and m.path not in found:
+                    found[m.path] = os.path.join(root, f)
+        if found:
+            self.checkpoint()
+            for m in self.project.media:
+                if m.path in found:
+                    m.path = found[m.path]
+                    m.proxy = "" if m.kind != "image" else m.proxy
+                    self._start_bg(m)
+            for c in self.project.vclips + self.project.aclips:
+                if c.path in found:
+                    c.path = found[c.path]
+            self._commit()
+        return len(found)
+
+    def export_json(self, dest):
+        """Write a portable project file: media referred to by file name only (no folders from this PC).
+        Whoever opens it keeps the media files next to it (or in a 'media' folder), or points the app at them."""
+        P = self.project
+        names, taken = {}, set()
+        for m in P.media:
+            base, ext = os.path.splitext(m.name)
+            n, k = m.name, 2
+            while n.lower() in taken:
+                n, k = f"{base}_{k}{ext}", k + 1
+            taken.add(n.lower())
+            names[m.path] = n
+        d = P.to_dict()
+        d["media"] = [dict(x, path=names[x["path"]], proxy="", thumb="") for x in d["media"]]
+        for k in ("vclips", "aclips"):
+            for c in d[k]:
+                if c["path"]:
+                    c["path"] = names[c["path"]]
+        with open(dest, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1, ensure_ascii=False)
+        used = {c.path for c in P.vclips + P.aclips if c.path}
+        return sorted({names[m.path] for m in P.media if m.path in used})
+
+    def export_package(self, dest_zip, progress=None):
+        """Write a zip with the project and every media file it uses (paths relative), so it can be
+        sent to someone and opened anywhere. progress(done_bytes, total_bytes, name) -> False to cancel."""
+        import zipfile
+        P = self.project
+        used = {c.path for c in P.vclips + P.aclips if c.path}
+        media = [m for m in P.media if m.path in used and os.path.exists(m.path)]
+        missing = [m.name for m in P.media if m.path in used and not os.path.exists(m.path)]
+        if missing:
+            raise ValueError("These files are missing on this computer: " + ", ".join(missing[:5]))
+        names, taken = {}, set()
+        for m in media:
+            base, ext = os.path.splitext(m.name)
+            n, k = m.name, 2
+            while n.lower() in taken:
+                n, k = f"{base}_{k}{ext}", k + 1
+            taken.add(n.lower())
+            names[m.path] = "media/" + n
+        d = P.to_dict()
+        d["media"] = [dict(x, path=names[x["path"]], proxy="", thumb="") for x in d["media"] if x["path"] in names]
+        for k in ("vclips", "aclips"):
+            for c in d[k]:
+                if c["path"]:
+                    c["path"] = names[c["path"]]
+        total = sum(os.path.getsize(m.path) for m in media) or 1
+        done = 0
+        tmp = dest_zip + ".part"
+        try:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+                z.writestr("project.vproj.json", json.dumps(d, indent=1, ensure_ascii=False))
+                z.writestr("README.txt", "Simple Video Editor project.\r\nUnzip this folder anywhere, then open "
+                           "project.vproj.json with the Simple Video Editor (File > Open). Keep the 'media' folder next to it.\r\n")
+                for m in media:
+                    with open(m.path, "rb") as src, z.open(names[m.path], "w", force_zip64=True) as out:
+                        while True:
+                            buf = src.read(8 << 20)
+                            if not buf:
+                                break
+                            out.write(buf)
+                            done += len(buf)
+                            if progress and progress(done, total, m.name) is False:
+                                raise InterruptedError("cancelled")
+            os.replace(tmp, dest_zip)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        return len(media), total
+
+    @staticmethod
+    def unpack_package(zip_path, dest_dir, progress=None):
+        """Unzip a shared project into dest_dir; returns the path of its project file."""
+        import zipfile
+        with zipfile.ZipFile(zip_path) as z:
+            infos = z.infolist()
+            root = os.path.realpath(dest_dir)
+            for zi in infos:   # refuse paths that escape the folder
+                if not os.path.realpath(os.path.join(root, zi.filename)).startswith(root):
+                    raise ValueError("Unsafe file in package")
+            total = sum(i.file_size for i in infos) or 1
+            done = 0
+            os.makedirs(dest_dir, exist_ok=True)
+            for zi in infos:
+                z.extract(zi, dest_dir)
+                done += zi.file_size
+                if progress and progress(done, total, zi.filename) is False:
+                    raise InterruptedError("cancelled")
+        p = os.path.join(dest_dir, "project.vproj.json")
+        if not os.path.exists(p):
+            raise ValueError("This zip is not a Simple Video Editor project.")
+        return p
 
     # ------------------------------------------------------------ media
     def import_media(self, path):

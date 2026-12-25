@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QSplitter, QT
                                QVBoxLayout, QHBoxLayout, QFileDialog, QMessageBox, QToolBar, QLabel, QPushButton,
                                QDoubleSpinBox, QCheckBox, QFormLayout, QTableWidget, QTableWidgetItem, QHeaderView,
                                QAbstractItemView, QStyleFactory, QInputDialog, QDialog, QDialogButtonBox, QComboBox, QMenu,
-                               QFontComboBox, QColorDialog, QGroupBox, QSpinBox)
+                               QFontComboBox, QColorDialog, QGroupBox, QSpinBox, QProgressDialog)
 
 import ffutil
 from version import VERSION, BUILD
@@ -654,6 +654,10 @@ class MainWindow(QMainWindow):
         sva = self._act("Save as…", lambda: self.save_project(True), "Ctrl+Shift+S")
         imp = self._act("➕ Import media", self.import_dialog, "Ctrl+I")
         exp = self._act("⬇ Export video", self.export, "Ctrl+E")
+        pkj = self._act("📤 Export project file to share…", self.export_json, None,
+                        "Save a project file (.json) that opens on any computer - the videos/pictures/audio it uses are found by name")
+        pkg = self._act("📦 Export project with all media (.zip)…", self.export_package, None,
+                        "Pack the project AND all its videos/pictures/audio into one .zip")
         undo = self._act("↶ Undo", ed.undo, "Ctrl+Z")
         redo = self._act("↷ Redo", ed.redo, "Ctrl+Y")
         add = self._act("＋ Add to timeline", self.add_selected, None, "Add the selected media to the timeline (or double-click it)")
@@ -688,7 +692,7 @@ class MainWindow(QMainWindow):
             f.addAction(a)
         self.recent_menu = f.addMenu("Open &recent")
         self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
-        for a in (sav, sva, None, imp, exp):
+        for a in (sav, sva, pkj, pkg, None, imp, exp):
             f.addAction(a) if a else f.addSeparator()
         e = mb.addMenu("&Edit")
         for a in (undo, redo, None, copy_, cut_, paste_, None, split, dele, rmm, gap, None, speed, cuta, resa, vol, None, mark_in, mark_out, clr):
@@ -1125,6 +1129,7 @@ class MainWindow(QMainWindow):
             try:
                 self.ed.load(p)
                 self._remember(p)
+                self._check_missing()
             except Exception as e:
                 QMessageBox.warning(self, "Open", str(e))
             self._welcome_update()
@@ -1154,14 +1159,107 @@ class MainWindow(QMainWindow):
         if self._confirm_discard():
             self.ed.new()
 
+    def _progress(self, title):
+        dlg = QProgressDialog(title, "Cancel", 0, 1000, self)
+        dlg.setWindowModality(Qt.WindowModal); dlg.setMinimumDuration(0); dlg.setAutoClose(False); dlg.setAutoReset(False)
+        dlg.setValue(0)
+        def cb(done, total, name):
+            dlg.setLabelText(f"{title}\n{name}")
+            dlg.setValue(int(1000 * done / total))
+            QApplication.processEvents()
+            return not dlg.wasCanceled()
+        return dlg, cb
+
+    def export_json(self):
+        P = self.ed.project
+        if not (P.vclips or P.aclips):
+            QMessageBox.information(self, "Export project", "Put something on the timeline first.")
+            return
+        name = os.path.basename(self.ed.path).replace(".vproj.json", "") if self.ed.path else "project"
+        dest, _ = QFileDialog.getSaveFileName(self, "Export project file to share", f"{name}.vproj.json", "Video project (*.vproj.json)")
+        if not dest:
+            return
+        if not dest.endswith(".json"):
+            dest += ".vproj.json"
+        try:
+            files = self.ed.export_json(dest)
+        except Exception as ex:
+            QMessageBox.warning(self, "Export project", str(ex)); return
+        QMessageBox.information(self, "Export project", f"Saved:\n{dest}\n\nThis file does not contain the videos themselves. "
+                                "Send it together with these files and tell the person to keep them in the same folder "
+                                "(or in a folder called 'media' next to it):\n\n  " + "\n  ".join(files[:15]) +
+                                ("\n  …" if len(files) > 15 else "") +
+                                "\n\nIf they are somewhere else, the app will ask where to look when the project is opened.")
+
+    def _check_missing(self):
+        miss = self.ed.missing_media()
+        while miss:
+            r = QMessageBox.question(self, "Missing files",
+                                     "These files used in the project were not found:\n\n  " + "\n  ".join(m.name for m in miss[:12]) +
+                                     ("\n  …" if len(miss) > 12 else "") + "\n\nPick the folder where they are (sub-folders are searched too)?",
+                                     QMessageBox.Yes | QMessageBox.No)
+            if r != QMessageBox.Yes:
+                break
+            folder = QFileDialog.getExistingDirectory(self, "Folder with the missing files")
+            if not folder:
+                break
+            self.ed.relink(folder)
+            miss = self.ed.missing_media()
+
+    def export_package(self):
+        P = self.ed.project
+        if not (P.vclips or P.aclips):
+            QMessageBox.information(self, "Export project", "Put something on the timeline first.")
+            return
+        name = os.path.splitext(os.path.basename(self.ed.path))[0].replace(".vproj", "") if self.ed.path else "project"
+        dest, _ = QFileDialog.getSaveFileName(self, "Export project to share", f"{name}.zip", "Zip file (*.zip)")
+        if not dest:
+            return
+        if not dest.lower().endswith(".zip"):
+            dest += ".zip"
+        dlg, cb = self._progress("Packing the project…")
+        try:
+            n, size = self.ed.export_package(dest, cb)
+        except InterruptedError:
+            dlg.close(); self.statusBar().showMessage("Export cancelled", 4000); return
+        except Exception as ex:
+            dlg.close(); QMessageBox.warning(self, "Export project", str(ex)); return
+        dlg.close()
+        QMessageBox.information(self, "Export project", f"Done: {n} file(s), {size / 1048576:.0f} MB.\n\n{dest}\n\n"
+                                "Send this zip. The other person opens it in Simple Video Editor with File > Open "
+                                "(they pick where to unpack it) - it works from any folder.")
+
+    def _open_package(self, zpath):
+        base = os.path.join(os.path.expanduser("~"), "Documents")
+        parent = QFileDialog.getExistingDirectory(self, "Where should the project be unpacked?", base)
+        if not parent:
+            return
+        dest = os.path.join(parent, os.path.splitext(os.path.basename(zpath))[0])
+        k = 2
+        while os.path.exists(dest):
+            dest = os.path.join(parent, f"{os.path.splitext(os.path.basename(zpath))[0]} ({k})"); k += 1
+        dlg, cb = self._progress("Unpacking the project…")
+        try:
+            p = Editor.unpack_package(zpath, dest, cb)
+            dlg.close()
+            self.ed.load(p); self._remember(p)
+        except InterruptedError:
+            dlg.close()
+            import shutil; shutil.rmtree(dest, ignore_errors=True)
+        except Exception as ex:
+            dlg.close(); QMessageBox.warning(self, "Open", str(ex))
+
     def open_project(self):
         if not self._confirm_discard():
             return
-        p, _ = QFileDialog.getOpenFileName(self, "Open project", "", "Video project (*.vproj.json);;All files (*)")
-        if p:
+        p, _ = QFileDialog.getOpenFileName(self, "Open project", "", "Video project (*.vproj.json *.zip);;All files (*)")
+        if p and p.lower().endswith(".zip"):
+            self._open_package(p)
+        elif p:
             try:
                 self.ed.load(p)
                 self._remember(p)
+                self._check_missing()
             except Exception as e:
                 QMessageBox.warning(self, "Open", str(e))
 
@@ -1293,7 +1391,9 @@ def main():
     for a in sys.argv[1:]:
         if os.path.exists(a):
             if a.endswith(".json"):
-                w.ed.load(a); w._remember(a)
+                w.ed.load(a); w._remember(a); QTimer.singleShot(1500, w._check_missing)
+            elif a.lower().endswith(".zip"):
+                w._open_package(a)
             else:
                 w.import_files([a])
     sys.exit(app.exec())
