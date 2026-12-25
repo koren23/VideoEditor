@@ -192,7 +192,8 @@ class TimelineCanvas(QWidget):
                     col = QColor("#55585e")
                 if drag and drag["kind"] == "v" and drag["zone"] == "m" and drag["idx"] == i and drag["moved"]:
                     col.setAlpha(90)
-                spd = f"   ⏩{c.speed:g}x" if abs(c.speed - 1) > 1e-6 else ""
+                spd = (f"   ⏩{c.speed:g}x" if abs(c.speed - 1) > 1e-6 else "") + \
+                      (f"   ◐{round(c.bw * 100)}%" if c.bw > 0 else "")
                 if c.is_gap:
                     label = "⬛ no video (black)" if kind == "v" else ""
                 elif kind == "v":

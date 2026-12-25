@@ -106,7 +106,8 @@ def build_command(project, preset, out_path, burn_subs, workdir):
         else:
             cmd += ["-ss", f"{c.src_in:.3f}", "-t", f"{c.src_dur:.3f}", "-i", c.path]
         filt.append(f"[{n}:v]setpts=(PTS-STARTPTS)/{c.speed:.5f},scale={W}:{H}:force_original_aspect_ratio=decrease,"
-                    f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps_s},format=yuv420p,settb=AVTB[v{i}]")
+                    f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps_s},format=yuv420p"
+                    + (f",hue=s={1 - c.bw:.3f}" if c.bw > 0 else "") + f",settb=AVTB[v{i}]")
         if m and m.has_audio and not c.mute:
             f = f"[{n}:a]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo"
             if abs(c.speed - 1) > 1e-6:

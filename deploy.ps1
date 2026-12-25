@@ -40,6 +40,7 @@ foreach ($p in $places) {
 }
 
 # keep the newest 3 releases; folders still in use are skipped silently
-Get-ChildItem (Join-Path $root "releases") -Directory | Sort-Object Name -Descending | Select-Object -Skip 3 |
+# (sort by the build timestamp after the '_', NOT by name: "1.9.0" sorts after "1.10.0" as text)
+Get-ChildItem (Join-Path $root "releases") -Directory | Sort-Object { $_.Name.Split('_')[-1] } -Descending | Select-Object -Skip 3 |
     ForEach-Object { try { Remove-Item $_.FullName -Recurse -Force -ErrorAction Stop } catch {} }
 "DEPLOYED $ver -> $exe"

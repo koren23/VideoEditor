@@ -58,6 +58,7 @@ class VClip:
     cut_audio: list = field(default_factory=list)   # [[a, b], ...] silenced ranges, in SOURCE seconds
     vol_env: list = field(default_factory=list)     # [[src_t, gain], ...] volume changes (gain x clip volume)
     xfade: float = 0.0       # seconds this clip cross-fades INTO the next video clip (they overlap)
+    bw: float = 0.0          # black & white strength 0..1 (0 = colour, 1 = fully black & white)
 
     @property
     def is_gap(self):

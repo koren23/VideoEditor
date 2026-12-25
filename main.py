@@ -181,6 +181,8 @@ class Properties(QWidget):
         self.envdel = QPushButton("Delete point"); self.envdel.clicked.connect(self._env_delete)
         self.envclr = QPushButton("Clear all"); self.envclr.clicked.connect(lambda: self._safe(lambda: ed.clear_env(*ed.sel)))
         self.envadd = QPushButton("Add volume change at playhead…")
+        self.bw = QDoubleSpinBox(); self.bw.setRange(0, 100); self.bw.setSuffix(" %"); self.bw.setDecimals(0)
+        self.bw.setSingleStep(10); self.bw.setSpecialValueText("off (colour)")
         self.xf = QDoubleSpinBox(); self.xf.setRange(0, 30); self.xf.setSuffix(" s"); self.xf.setSingleStep(0.5)
         self.xf.setSpecialValueText("off (hard cut)")
         self.start = QDoubleSpinBox(); self.start.setRange(0, 86400); self.start.setSuffix(" s"); self.start.setDecimals(2)
@@ -191,6 +193,7 @@ class Properties(QWidget):
         form.addRow(self.mute)
         form.addRow("Fade in", self.fi)
         form.addRow("Fade out", self.fo)
+        form.addRow("Black && white", self.bw)
         form.addRow("Fade into next video", self.xf)
         form.addRow("Starts at", self.start)
         lay = QVBoxLayout(self)
@@ -199,7 +202,7 @@ class Properties(QWidget):
         lay.addWidget(self.env)
         r = QHBoxLayout(); r.addWidget(self.envdel); r.addWidget(self.envclr)
         lay.addLayout(r); lay.addWidget(self.envadd); lay.addStretch(1)
-        for w in (self.vol, self.fi, self.fo, self.start, self.speed, self.xf):
+        for w in (self.vol, self.fi, self.fo, self.start, self.speed, self.xf, self.bw):
             w.editingFinished.connect(self.apply)
         self.restore.clicked.connect(lambda: self._safe(ed.restore_audio))
         self.envadd.clicked.connect(lambda: parent_window().volume_dialog())
@@ -228,6 +231,7 @@ class Properties(QWidget):
         self._fill_env(c, kind)
         self.mute.setEnabled(on)
         self.start.setEnabled(kind == "a")
+        self.bw.setEnabled(kind == "v" and on)
         self.xf.setEnabled(kind == "v" and on and self.ed.sel[1] + 1 < len(self.ed.project.vclips)
 )
         self.detach.setEnabled(kind == "v" and on)
@@ -244,6 +248,7 @@ class Properties(QWidget):
         self.speed.setValue(c.speed)
         self.fi.setValue(c.fade_in); self.fo.setValue(c.fade_out)
         self.xf.setValue(getattr(c, "xfade", 0.0))
+        self.bw.setValue(round(getattr(c, "bw", 0.0) * 100))
         self.mute.setChecked(getattr(c, "mute", False))
         self.start.setValue(c.start if kind == "a" else self.ed.project.vstart(self.ed.sel[1]))
         self.busy = False
@@ -260,6 +265,7 @@ class Properties(QWidget):
             new["start"] = self.start.value()
         else:
             new["xfade"] = self.xf.value()
+            new["bw"] = self.bw.value() / 100
         if all(abs(getattr(c, k) - v) < 1e-9 if not isinstance(v, bool) else getattr(c, k) == v for k, v in new.items()):
             return
         self.ed.set_props(kind, self.ed.sel[1], **new)
@@ -826,6 +832,7 @@ class MainWindow(QMainWindow):
                 a.setEnabled(has_audio)
                 a.triggered.connect(lambda: ed.set_props("v", i, mute=not c.mute))
                 m.addAction("⏩ Speed…", self.speed_dialog)
+                self._bw_menu(m, i)
                 self._fade_menu(m, i)
                 m.addSeparator()
                 a = m.addAction("Detach audio to audio track"); a.setEnabled(has_audio and not c.mute)
@@ -884,6 +891,23 @@ class MainWindow(QMainWindow):
             w = m.addAction("Show audio waveforms"); w.setCheckable(True)
             w.setChecked(self.timeline.canvas.show_wave); w.triggered.connect(self.toggle_wave)
         m.exec(gpos)
+
+    def _bw_menu(self, m, i):
+        ed, c = self.ed, self.ed.project.vclips[i]
+        bm = m.addMenu(f"◐ Black && white ({round(c.bw * 100)}%)" if c.bw > 0 else "◐ Black && white")
+        for pct in (25, 50, 75, 100):
+            a = bm.addAction(f"{pct}%" + ("  (fully)" if pct == 100 else ""))
+            a.triggered.connect(lambda _=False, pct=pct: self._safe(lambda: ed.set_bw(i, pct / 100)))
+        bm.addAction("Custom strength…", lambda: self._bw_dialog(i))
+        a = bm.addAction("Off (back to colour)"); a.setEnabled(c.bw > 0)
+        a.triggered.connect(lambda: self._safe(lambda: ed.set_bw(i, 0)))
+
+    def _bw_dialog(self, i):
+        c = self.ed.project.vclips[i]
+        v, ok = QInputDialog.getInt(self, "Black & white", "Strength (0 = colour, 100 = fully black & white):",
+                                    round(c.bw * 100) or 100, 0, 100)
+        if ok:
+            self._safe(lambda: self.ed.set_bw(i, v / 100))
 
     def _fade_menu(self, m, i, title="🎞 Fade into next video"):
         ed, p = self.ed, self.ed.project
@@ -1263,7 +1287,7 @@ def main():
     app.setApplicationName("Simple Video Editor")
     dark(app)
     w = MainWindow()
-    w.showMaximized()
+    w.showFullScreen()           # the app always starts full screen (Esc / F11 / the toolbar button leave it)
     QTimer.singleShot(800, lambda: setattr(w, "_startup", False))
     QTimer.singleShot(1200, lambda: offer_update(w))
     for a in sys.argv[1:]:

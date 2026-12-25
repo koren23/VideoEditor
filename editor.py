@@ -320,6 +320,7 @@ class Editor(QObject):
                   [list(r) for r in c.cut_audio], [list(r) for r in c.vol_env])
         c.src_out, c.fade_out = cut, 0.0
         b.xfade, c.xfade = c.xfade, 0.0      # the fade into the next video belongs to the second half
+        b.bw = c.bw
         p.vclips.insert(i + 1, b)
         return True
 
@@ -493,12 +494,23 @@ class Editor(QObject):
                 continue
             if k == "speed":
                 v = max(0.1, min(16.0, float(v)))
+            elif k == "bw":
+                v = max(0.0, min(1.0, float(v)))
             elif k in ("volume", "fade_in", "fade_out", "start", "xfade"):
                 if k == "start" and kind == "v":
                     continue
                 v = max(0.0, float(v))
             if hasattr(c, k):
                 setattr(c, k, v)
+        self._commit()
+
+    def set_bw(self, i, strength):
+        """Black & white filter on video/picture clip i. strength: 0 (colour) .. 1 (fully black & white)."""
+        c = self.project.vclips[i]
+        if c.is_gap:
+            raise ValueError("A black gap has no picture to filter.")
+        self.checkpoint()
+        c.bw = max(0.0, min(1.0, float(strength)))
         self._commit()
 
     def set_xfade(self, i, seconds):

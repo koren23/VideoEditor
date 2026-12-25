@@ -1,11 +1,11 @@
 """Preview player: plays the timeline by driving one QMediaPlayer for video and one per music clip."""
 from model import env_gain
 from PySide6.QtCore import Qt, QObject, QUrl, QTimer, QSizeF, QElapsedTimer, QRectF
-from PySide6.QtGui import QColor, QFont, QTextOption, QPixmap
+from PySide6.QtGui import QColor, QFont, QTextOption, QPixmap, QImage, QPainter
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGraphicsView, QGraphicsScene,
-                               QGraphicsTextItem, QGraphicsPixmapItem, QPushButton, QLabel, QSlider, QFrame)
+                               QGraphicsTextItem, QGraphicsPixmapItem, QGraphicsEffect, QPushButton, QLabel, QSlider, QFrame)
 
 S = QMediaPlayer.MediaStatus
 
@@ -122,6 +122,55 @@ def fade_gain(t_in, dur, fi, fo):
     if fo > 0 and dur - t_in < fo:
         g = min(g, max(0.0, (dur - t_in) / fo))
     return g
+
+
+def grey_image(img):
+    """Grey copy of a QImage using the same Rec.601 brightness as ffmpeg's export (Qt's own conversion differs)."""
+    try:
+        from PIL import Image
+        img = img.convertToFormat(QImage.Format_RGBA8888)
+        w, h = img.width(), img.height()
+        raw = bytes(img.constBits())
+        lum = Image.frombuffer("RGBA", (w, h), raw, "raw", "RGBA", img.bytesPerLine(), 1).convert("L")
+        out = QImage(lum.tobytes(), w, h, w, QImage.Format_Grayscale8).copy()
+        return out
+    except Exception:
+        return img.convertToFormat(QImage.Format_Grayscale8)
+
+
+class BWEffect(QGraphicsEffect):
+    """Black & white filter with adjustable strength (blend between the colour picture and its grey version)."""
+
+    def __init__(self, strength):
+        super().__init__()
+        self.strength = strength
+
+    def draw(self, painter):
+        res = self.sourcePixmap(Qt.LogicalCoordinates)
+        if isinstance(res, tuple):
+            pm, off = res[0], res[1]
+        else:
+            pm, off = res, self.sourceBoundingRect().topLeft().toPoint()
+        if pm.isNull():
+            return
+        painter.drawPixmap(off, pm)
+        if self.strength > 0:
+            painter.setOpacity(min(1.0, self.strength))
+            painter.drawImage(off, grey_image(pm.toImage()))
+
+
+def set_bw(item, strength):
+    """Attach/update/remove the black & white effect on a graphics item."""
+    eff = item.graphicsEffect()
+    if strength > 0:
+        if isinstance(eff, BWEffect):
+            if abs(eff.strength - strength) > 1e-6:
+                eff.strength = strength
+                eff.update()
+        else:
+            item.setGraphicsEffect(BWEffect(strength))
+    elif eff is not None:
+        item.setGraphicsEffect(None)
 
 
 class SubItem(QGraphicsTextItem):
@@ -295,6 +344,7 @@ class Preview(QWidget):
             self._xf_audio(t, i, s)
             return
         self._show_video()
+        set_bw(self.vitem, c.bw)
         self.video.load(self._src(c.path))
         self.video.rate(c.speed)
         self.video.seek(c.src_in + max(0.0, min(t - s, c.dur)) * c.speed)
@@ -318,6 +368,7 @@ class Preview(QWidget):
                 sp = pm.scaled(int(r.width()), int(r.height()), Qt.KeepAspectRatio, Qt.SmoothTransformation)
                 self.imgitem.setPixmap(sp)
                 self.imgitem.setPos((r.width() - sp.width()) / 2, (r.height() - sp.height()) / 2)
+            set_bw(self.imgitem, c.bw)
             self.imgitem.setVisible(True)
         else:
             self.imgitem.setVisible(False)
@@ -334,6 +385,7 @@ class Preview(QWidget):
         self.vitem2.setOpacity(1.0)
         self.vitem.setOpacity(1.0)
         self.imgitem.setOpacity(1.0)
+        set_bw(self.vitem2, 0.0)
 
     def _xfade(self, t, i, start, force=False):
         """While clip i is fading into i+1: show i+1 on the second player, blended on top."""
@@ -353,6 +405,7 @@ class Preview(QWidget):
             return a
         if self.ov != j:
             self.ov = j
+            set_bw(self.vitem2, n.bw)
             self.vitem2.setVisible(True)
             self.video2.load(self._src(n.path))
             self.video2.rate(n.speed)
@@ -415,6 +468,7 @@ class Preview(QWidget):
         else:
             self._xf_off()
             self._show_video()
+            set_bw(self.vitem, n.bw)
             self.video.load(self._src(n.path))
             self.video.rate(n.speed)
             self.video.seek(n.src_in)
