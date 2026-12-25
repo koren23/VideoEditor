@@ -1,0 +1,5 @@
+PySide6
+imageio-ffmpeg
+pillow
+pillow-heif
+pyinstaller

@@ -1,0 +1,25 @@
+# environment / build output
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+releases/
+*.spec
+build.log
+
+# ffmpeg binary (105 MB, over GitHub's limit) - see README
+ffmpeg.exe
+
+# test media and generated test output
+test/*.mp4
+test/*.mp3
+test/*.m4a
+test/*.png
+test/*.jpg
+test/*.heic
+test/*.raw
+test/*.json
+test/*.ass
+test/*.srt
+test/repro.py
